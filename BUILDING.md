@@ -4,7 +4,7 @@ Run `just` to list every command.
 
 ## Requirements
 
-Rust 1.99+, Just, a C compiler, pkg-config, and Clang. For video, AVIF, and HEIC
+Rust 1.100+, Just, a C compiler, pkg-config, and Clang. For video, AVIF, and HEIC
 you also need libplacebo 7.360+, SDL3, Vulkan headers, dav1d, libva, libdrm, NASM,
 and libheif 1.17+ with an HEVC decoder.
 

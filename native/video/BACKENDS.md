@@ -77,8 +77,8 @@ VA-API DMA-BUF or CUDA import. Measure both before choosing.
 
 ## References
 
-- [libplacebo hardware requirements](https://github.com/haasn/libplacebo/blob/v7.360.1/README.md#hardware-requirements)
-- [libplacebo FFmpeg frame API](https://github.com/haasn/libplacebo/blob/v7.360.1/src/include/libplacebo/utils/libav.h)
+- [libplacebo hardware requirements](https://github.com/haasn/libplacebo/blob/v7.387.0/README.md#hardware-requirements)
+- [libplacebo FFmpeg frame API](https://github.com/haasn/libplacebo/blob/v7.387.0/src/include/libplacebo/utils/libav.h)
 - [FFmpeg Vulkan hardware context](https://github.com/FFmpeg/FFmpeg/blob/n9.0/libavutil/hwcontext_vulkan.c)
 - [NVIDIA FFmpeg hardware acceleration](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.1/ffmpeg-with-nvidia-gpu/)
 - [Apple CoreVideo Metal texture cache](https://developer.apple.com/documentation/corevideo/cvmetaltexturecache)

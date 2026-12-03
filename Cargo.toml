@@ -2,7 +2,7 @@
 name = "flowa"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 description = "A quiet, GPU-powered image viewer for everyday use"
 
 [features]

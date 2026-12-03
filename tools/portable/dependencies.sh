@@ -125,8 +125,8 @@ build_media() {
         https://codeload.github.com/intel/libva/tar.gz/refs/tags/2.24.1 \
         0b4a3649ee8d683b9cce2ef094df4fb039d276c0cef7e49337c43d3b297b9f42
     fetch_source libplacebo \
-        https://codeload.github.com/haasn/libplacebo/tar.gz/refs/tags/v7.360.1 \
-        d05fdf90bea2f629eaa2d115e909fd356388ac639e54f77b87a018a6d76224bd
+        https://codeload.github.com/haasn/libplacebo/tar.gz/refs/tags/v7.387.0 \
+        f9e62d3774a9c4cfd198ec3abaa88294aaade2e31c04d5ab02bcf4abc98b1df5
     fetch_ffmpeg
 
     if [[ ! -f $build_dir/media-complete ]]; then
