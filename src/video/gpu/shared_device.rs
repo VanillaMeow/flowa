@@ -355,12 +355,12 @@ impl Vulkan {
             let mut video_queue = false;
 
             for (index, family) in (0..).zip(families) {
-                let dedicated = |queue: native::pl_vulkan_queue| {
+                let dedicated = |queue: &native::pl_vulkan_queue| {
                     queue.count != 0 && queue.index == index
                 };
                 let enabled = index == vk.queue_graphics.index
-                    || dedicated(vk.queue_compute)
-                    || dedicated(vk.queue_transfer);
+                    || dedicated(&vk.queue_compute)
+                    || dedicated(&vk.queue_transfer);
                 let video = family
                     .queue_flags
                     .contains(vk::QueueFlags::VIDEO_DECODE_KHR);
@@ -476,9 +476,11 @@ impl QueuePlan {
             );
         }
 
+        // Newer libplacebo also reads the creation flags, which stay empty here
         native::pl_vulkan_queue {
             index: family,
             count: 1,
+            ..Default::default()
         }
     }
 }
