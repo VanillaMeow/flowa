@@ -28,6 +28,8 @@ const TILE_UPLOADS_PER_FRAME: usize = 4;
 const TILE_REQUESTS_PER_FRAME: usize = 4;
 /// About 184 MiB of 1024² RGBA textures, enough to cover a 4K canvas with headroom
 const MAX_CACHED_TILES: usize = 46;
+/// How many levels coarser a resident tile may be to stand in for a missing one
+const MAX_STAND_IN_LEVELS: u8 = 3;
 
 struct TileTexture {
     texture: ImageTexture,
@@ -300,16 +302,54 @@ impl ImageRenderer {
         for key in keys {
             if let Some(tile) = self.tiles.get_mut(&key) {
                 tile.touched = self.paint_counter;
-                paint_resident_tile(painter, tile, key, frame, size, base);
-            } else if requests < TILE_REQUESTS_PER_FRAME
-                && self.request_tile(key, &source)
-            {
+                paint_resident_tile(painter, tile, key.core(size), frame, size, base);
+                continue;
+            }
+
+            // Keep the detail already on screen until this level's tile arrives
+            self.paint_stand_in(painter, key, frame, size, base);
+
+            if requests < TILE_REQUESTS_PER_FRAME && self.request_tile(key, &source) {
                 requests += 1;
             }
         }
 
         if requests > 0 {
             ctx.request_repaint_after(Duration::from_millis(16));
+        }
+    }
+
+    /// Paints resident tiles from nearby levels over a missing tile's region, so a
+    /// zoom step does not fall back to the much coarser preview
+    fn paint_stand_in(
+        &mut self,
+        painter: &egui::Painter,
+        key: TileKey,
+        frame: &RenderFrame<'_>,
+        size: Vec2,
+        base: Color32,
+    ) {
+        let counter = self.paint_counter;
+
+        // Zooming in leaves a coarser tile that covers this one
+        for levels in 1..=MAX_STAND_IN_LEVELS {
+            let Some(ancestor) = key.ancestor(levels) else {
+                break;
+            };
+
+            if let Some(tile) = self.tiles.get_mut(&ancestor) {
+                tile.touched = counter;
+                paint_resident_tile(painter, tile, key.core(size), frame, size, base);
+                return;
+            }
+        }
+
+        // Zooming out leaves the finer tiles this one covers
+        for child in key.children().into_iter().flatten() {
+            if let Some(tile) = self.tiles.get_mut(&child) {
+                tile.touched = counter;
+                paint_resident_tile(painter, tile, child.core(size), frame, size, base);
+            }
         }
     }
 
@@ -366,17 +406,17 @@ fn visible_tile_keys(
     keys
 }
 
+/// Paints the part of a resident tile that falls within `core`, in image pixels
 fn paint_resident_tile(
     painter: &egui::Painter,
     tile: &TileTexture,
-    key: TileKey,
+    core: Rect,
     frame: &RenderFrame<'_>,
     size: Vec2,
     base: Color32,
 ) {
     let canvas = frame.canvas;
     let image_rect = frame.view.image_rect(size, canvas);
-    let core = key.core(size);
     let core_points = [
         core.left_top(),
         core.right_top(),

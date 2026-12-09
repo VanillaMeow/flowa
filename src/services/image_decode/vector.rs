@@ -48,6 +48,7 @@ impl<'a> VectorFile<'a> {
         Ok(Decoded {
             frames: vec![frame],
             vector: Some(Arc::new(vector)),
+            regions: None,
             color: "sRGB · vector SVG",
         })
     }

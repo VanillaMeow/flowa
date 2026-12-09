@@ -9,7 +9,7 @@ use fast_image_resize::{
     FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer,
     images::{Image, ImageRef},
 };
-use image::RgbaImage;
+use image::{RgbImage, RgbaImage};
 
 /// A rectangle of source pixels
 #[derive(Clone, Copy, Debug)]
@@ -32,21 +32,35 @@ pub fn downscale(
     region: Option<Region>,
     size: [u32; 2],
 ) -> Result<RgbaImage> {
-    let mut options = box_filter();
-
-    if let Some(region) = region {
-        options = options.crop(
-            f64::from(region.x),
-            f64::from(region.y),
-            f64::from(region.width),
-            f64::from(region.height),
-        );
-    }
-
     let mut output = RgbaImage::new(size[0], size[1]);
-    Resizer::new().resize(pixels, &mut output, &options)?;
+    Resizer::new().resize(pixels, &mut output, &cropped_box_filter(region))?;
 
     Ok(output)
+}
+
+/// Shrinks opaque RGB pixels, optionally from a region of the source
+pub fn downscale_rgb(
+    pixels: &RgbImage,
+    region: Option<Region>,
+    size: [u32; 2],
+) -> Result<RgbImage> {
+    let mut output = RgbImage::new(size[0], size[1]);
+    Resizer::new().resize(pixels, &mut output, &cropped_box_filter(region))?;
+
+    Ok(output)
+}
+
+fn cropped_box_filter(region: Option<Region>) -> ResizeOptions {
+    let Some(region) = region else {
+        return box_filter();
+    };
+
+    box_filter().crop(
+        f64::from(region.x),
+        f64::from(region.y),
+        f64::from(region.width),
+        f64::from(region.height),
+    )
 }
 
 /// Shrinks pixels that are already premultiplied, such as a decoded preview

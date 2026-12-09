@@ -192,6 +192,10 @@ impl Flowa {
     }
 
     fn copy_image(&mut self) {
+        if self.refuse_partial_image("copied") {
+            return;
+        }
+
         let Some(pixels) = self.image.current_pixels() else {
             return;
         };
@@ -210,6 +214,10 @@ impl Flowa {
     }
 
     fn export(&mut self) {
+        if self.refuse_partial_image("exported") {
+            return;
+        }
+
         let (Some(pixels), Some(entry)) =
             (self.image.current_pixels(), self.browser.current())
         else {
@@ -222,6 +230,22 @@ impl Flowa {
             view: self.ui.canvas.view.clone(),
         };
         self.start_task(task, "Exporting a copy…");
+    }
+
+    /// Explains that images decoded in bands never hold all their pixels at once
+    fn refuse_partial_image(&mut self, action: &str) -> bool {
+        let partial = self
+            .image
+            .decoded
+            .as_ref()
+            .is_some_and(|image| !image.full_resolution());
+
+        if partial {
+            let notice = format!("This image is too large to be {action}");
+            self.ui.dialogs.notify(notice, true);
+        }
+
+        partial
     }
 
     fn reveal(&mut self) {

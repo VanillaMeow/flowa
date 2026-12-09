@@ -1579,6 +1579,7 @@ dependencies = [
  "libc",
  "libheif-rs",
  "log",
+ "memchr",
  "natord",
  "open",
  "pkg-config",
@@ -1597,6 +1598,8 @@ dependencies = [
  "x11-dl",
  "x11rb",
  "zbus",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

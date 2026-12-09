@@ -13,8 +13,18 @@ pub(super) struct ColorConversion {
 }
 
 impl ColorConversion {
+    /// Converts RGBA pixels
     pub fn new(icc: Option<&[u8]>) -> Self {
-        match srgb_transform(icc) {
+        Self::for_format(icc, lcms2::PixelFormat::RGBA_8)
+    }
+
+    /// Converts packed RGB pixels, which band decoding keeps to save memory
+    pub fn rgb(icc: Option<&[u8]>) -> Self {
+        Self::for_format(icc, lcms2::PixelFormat::RGB_8)
+    }
+
+    fn for_format(icc: Option<&[u8]>, format: lcms2::PixelFormat) -> Self {
+        match srgb_transform(icc, format) {
             Ok(transform) => Self {
                 transform: Some(transform),
                 label: "Embedded ICC → sRGB",
@@ -27,13 +37,21 @@ impl ColorConversion {
     }
 
     pub fn apply(&self, pixels: &mut RgbaImage) {
+        self.apply_raw(pixels.as_mut());
+    }
+
+    /// Converts bytes in the pixel format this conversion was made for
+    pub fn apply_raw(&self, bytes: &mut [u8]) {
         if let Some(transform) = &self.transform {
-            transform.transform_in_place(pixels.as_mut());
+            transform.transform_in_place(bytes);
         }
     }
 }
 
-fn srgb_transform(icc: Option<&[u8]>) -> Result<SrgbTransform, &'static str> {
+fn srgb_transform(
+    icc: Option<&[u8]>,
+    format: lcms2::PixelFormat,
+) -> Result<SrgbTransform, &'static str> {
     let icc = icc.ok_or(UNTAGGED)?;
     let profile = lcms2::Profile::new_icc(icc)
         .map_err(|_| "Invalid ICC profile · displayed as sRGB")?;
@@ -44,9 +62,9 @@ fn srgb_transform(icc: Option<&[u8]>) -> Result<SrgbTransform, &'static str> {
 
     lcms2::Transform::new_flags(
         &profile,
-        lcms2::PixelFormat::RGBA_8,
+        format,
         &lcms2::Profile::new_srgb(),
-        lcms2::PixelFormat::RGBA_8,
+        format,
         lcms2::Intent::RelativeColorimetric,
         lcms2::Flags::COPY_ALPHA,
     )

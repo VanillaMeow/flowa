@@ -149,6 +149,7 @@ mod image_session {
                 delay: Duration::from_millis(100),
             }],
             vector: None,
+            regions: None,
             thumbnail: egui::ColorImage::filled([1, 1], egui::Color32::TRANSPARENT),
             size: [1, 1],
             format: "PNG".into(),

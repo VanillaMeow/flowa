@@ -11,6 +11,18 @@ use image::RgbaImage;
 
 use super::{animation::Animation, vector::VectorImage};
 
+/// Pixels too large to hold whole, read one region at a time
+pub trait RegionSource: Send + Sync {
+    fn size(&self) -> [u32; 2];
+
+    /// What the source keeps in memory, including caches at their limit
+    fn memory_bytes(&self) -> u64;
+
+    /// Reads `size` pixels from `origin` with one sample for every `stride` pixels,
+    /// rounding partial samples at the edges up
+    fn read(&self, origin: [u32; 2], size: [u32; 2], stride: u32) -> Result<RgbaImage>;
+}
+
 /// One frame of an image; still images have exactly one
 pub struct ImageFrame {
     pub pixels: Arc<RgbaImage>,
@@ -22,6 +34,8 @@ pub struct DecodedImage {
     pub frames: Vec<ImageFrame>,
     /// The source of vector formats, which zoomed views render from instead of pixels
     pub vector: Option<Arc<VectorImage>>,
+    /// The source of images too large to decode whole; their frame holds only the preview
+    pub regions: Option<Arc<dyn RegionSource>>,
     pub thumbnail: ColorImage,
     pub size: [u32; 2],
     pub format: String,
@@ -38,7 +52,17 @@ impl DecodedImage {
             .map(|frame| frame.pixels.as_raw().len() + frame.preview.pixels.len() * 4)
             .sum();
 
-        frames as u64 + self.thumbnail.pixels.len() as u64 * 4
+        let regions = self
+            .regions
+            .as_ref()
+            .map_or(0, |source| source.memory_bytes());
+
+        frames as u64 + self.thumbnail.pixels.len() as u64 * 4 + regions
+    }
+
+    /// Whether the frames hold every pixel, which copying and exporting need
+    pub fn full_resolution(&self) -> bool {
+        self.regions.is_none()
     }
 
     pub fn duration(&self) -> Duration {
@@ -118,9 +142,15 @@ impl ImageSession {
             .unwrap_or_default()
     }
 
+    /// The full pixels of the shown frame, which region sources never hold
     pub fn current_pixels(&self) -> Option<Arc<image::RgbaImage>> {
-        self.decoded
-            .as_ref()?
+        let decoded = self.decoded.as_ref()?;
+
+        if !decoded.full_resolution() {
+            return None;
+        }
+
+        decoded
             .frames
             .get(self.animation.frame_index)
             .map(|frame| Arc::clone(&frame.pixels))

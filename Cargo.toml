@@ -26,6 +26,7 @@ jxl-oxide = { version = "0.12.6", features = ["image", "moxcms"] }
 kamadak-exif = "0.6"
 lcms2 = { version = "6", features = ["static"] }
 libheif-rs = { version = "3", optional = true, default-features = false, features = ["v1_17", "image"] }
+memchr = "2"
 natord = "1"
 open = "5"
 raw-window-handle = "0.6"
@@ -37,6 +38,8 @@ log = "0.4"
 env_logger = "0.11"
 strum = { version = "0.28", features = ["derive"] }
 fast_image_resize = { version = "6", default-features = false, features = ["image"] }
+zune-core = "0.5"
+zune-jpeg = "0.5"
 
 [target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
 ash = { version = "0.38", optional = true }

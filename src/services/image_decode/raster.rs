@@ -11,8 +11,8 @@ use image::{
 };
 
 use super::{
-    Budget, Decoded, PREVIEW_EDGE, THUMBNAIL_SIZE, color::ColorConversion, color_image,
-    make_frame, resize, rgba_bytes, size,
+    Budget, Decoded, PREVIEW_EDGE, THUMBNAIL_SIZE, banded, color::ColorConversion,
+    color_image, jpeg_header::JpegHeader, make_frame, resize, rgba_bytes, size,
 };
 
 const MAX_ANIMATION_FRAMES: usize = 2000;
@@ -93,13 +93,29 @@ impl<'a> RasterFile<'a> {
                     ColorConversion::new(decoder.icc_profile()?.as_deref());
                 self.animation(decoder.apng()?.into_frames(), conversion)
             }
+            Some(ImageFormat::Jpeg) => match self.oversized_jpeg() {
+                Some(header) => self.banded(header),
+                None => self.still(reader.into_decoder()?),
+            },
             _ => self.still(reader.into_decoder()?),
         }
     }
 
     /// Decodes the first frame straight to filmstrip size, converting only the small copy
     pub fn thumbnail(&self) -> Result<ColorImage> {
-        let (pixels, conversion) = self.upright(self.reader()?.into_decoder()?)?;
+        let reader = self.reader()?;
+
+        if reader.format() == Some(ImageFormat::Jpeg)
+            && let Some(header) = self.oversized_jpeg()
+        {
+            if !banded::supports(&header) {
+                self.budget.check_pixels(header.size)?;
+            }
+
+            return banded::thumbnail(self.path, header);
+        }
+
+        let (pixels, conversion) = self.upright(reader.into_decoder()?)?;
         let thumbnail_size =
             size::shrink_to_fit(pixels.dimensions().into(), THUMBNAIL_SIZE);
         let mut small = resize::downscale(&pixels, None, thumbnail_size)?;
@@ -132,6 +148,11 @@ impl<'a> RasterFile<'a> {
 
                 (decoder.dimensions().into(), decoder.total_bytes())
             }
+            Some(ImageFormat::Jpeg) if let Ok(header) = JpegHeader::read(self.path) => {
+                // Decoded JPEGs hold three bytes per pixel before the RGBA conversion
+                let [width, height] = header.size.map(u64::from);
+                (header.size, width * height * 3)
+            }
             Some(ImageFormat::Jpeg | ImageFormat::Bmp | ImageFormat::Qoi) => {
                 let decoder = reader.into_decoder()?;
                 (decoder.dimensions().into(), decoder.total_bytes())
@@ -146,6 +167,23 @@ impl<'a> RasterFile<'a> {
         Ok(Some(PreloadEstimate::new(size, source_bytes)))
     }
 
+    /// The header of a JPEG whose pixels exceed the budget, read before the image
+    /// crate loads the whole file into memory
+    fn oversized_jpeg(&self) -> Option<JpegHeader> {
+        let header = JpegHeader::read(self.path).ok()?;
+
+        (!self.budget.allows(rgba_bytes(header.size))).then_some(header)
+    }
+
+    /// Decodes an oversized JPEG band by band, or explains the limit when it cannot be
+    fn banded(&self, header: JpegHeader) -> Result<Decoded> {
+        if !banded::supports(&header) {
+            self.budget.check_pixels(header.size)?;
+        }
+
+        banded::decode(self.path, header, self.budget)
+    }
+
     fn still(&self, decoder: impl ImageDecoder) -> Result<Decoded> {
         let (mut pixels, conversion) = self.upright(decoder)?;
         conversion.apply(&mut pixels);
@@ -153,6 +191,7 @@ impl<'a> RasterFile<'a> {
         Ok(Decoded {
             frames: vec![make_frame(pixels, Duration::ZERO)?],
             vector: None,
+            regions: None,
             color: conversion.label,
         })
     }
@@ -214,6 +253,7 @@ impl<'a> RasterFile<'a> {
         Ok(Decoded {
             frames: decoded,
             vector: None,
+            regions: None,
             color: conversion.label,
         })
     }

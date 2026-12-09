@@ -1,7 +1,9 @@
 //! Image decoding, color conversion, previews, and export
 
+mod banded;
 mod color;
 mod export;
+mod jpeg_header;
 mod raster;
 mod vector;
 
@@ -21,7 +23,7 @@ use crate::{
     },
     viewer::{
         formats::{self, MediaKind},
-        image_session::{DecodedImage, ImageFrame},
+        image_session::{DecodedImage, ImageFrame, RegionSource},
         vector::VectorImage,
     },
 };
@@ -137,6 +139,8 @@ impl Budget {
 struct Decoded {
     frames: Vec<ImageFrame>,
     vector: Option<Arc<VectorImage>>,
+    /// The source of JPEGs too large to decode whole, whose frame holds only a preview
+    regions: Option<Arc<dyn RegionSource>>,
     color: &'static str,
 }
 
@@ -146,7 +150,10 @@ impl Decoded {
             .frames
             .first()
             .context("The image contains no frames")?;
-        let size = first.pixels.dimensions().into();
+        let size = match &self.regions {
+            Some(source) => source.size(),
+            None => first.pixels.dimensions().into(),
+        };
         let thumbnail = thumbnail_from_preview(&first.preview)?;
 
         Ok(DecodedImage {
@@ -154,6 +161,7 @@ impl Decoded {
             thumbnail,
             frames: self.frames,
             vector: self.vector,
+            regions: self.regions,
             format: formats::label(path).unwrap_or_else(|| "Image".to_owned()),
             file_size: path.metadata()?.len(),
             color: self.color.to_owned(),

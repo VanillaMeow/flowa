@@ -174,6 +174,89 @@ mod image_decode {
     }
 }
 
+mod banded_jpeg {
+    use std::path::{Path, PathBuf};
+
+    use anyhow::Result;
+
+    use crate::{
+        services::image_decode::{decode, thumbnail},
+        utils::units::MIB,
+    };
+
+    /// Below the 203 × 141 fixtures' RGBA size, so they open band by band
+    const SMALL_BUDGET: u64 = 60_000;
+
+    fn fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/services/fixtures")
+            .join(name)
+    }
+
+    #[test]
+    fn bands_decode_the_same_pixels_as_a_whole_image() -> Result<()> {
+        // One file has two restart intervals per MCU row, the other two MCU rows per
+        // interval with vertically subsampled chroma
+        for name in ["restart-444.jpg", "restart-420.jpg"] {
+            let path = fixture(name);
+            let whole = decode(&path, 32 * MIB)?;
+            assert!(whole.regions.is_none());
+
+            let decoded = decode(&path, SMALL_BUDGET)?;
+            let banded = decoded.regions.as_ref().expect("Banded decode");
+            assert_eq!(decoded.size, [203, 141]);
+            assert!(!decoded.full_resolution());
+            assert_eq!(
+                &banded.read([0, 0], [203, 141], 1)?,
+                whole.frames[0].pixels.as_ref()
+            );
+
+            // A region read from the middle matches the same crop of the whole image
+            let expected = image::imageops::crop_imm(
+                whole.frames[0].pixels.as_ref(),
+                40,
+                37,
+                90,
+                61,
+            )
+            .to_image();
+            assert_eq!(banded.read([40, 37], [90, 61], 1)?, expected);
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn coarse_reads_and_thumbnails_come_out_at_their_sizes() -> Result<()> {
+        let path = fixture("restart-444.jpg");
+        let decoded = decode(&path, SMALL_BUDGET)?;
+        let banded = decoded.regions.as_ref().expect("Banded decode");
+
+        for stride in [2, 4, 8] {
+            let tile = banded.read([0, 0], [203, 141], stride)?;
+            assert_eq!(
+                tile.dimensions(),
+                (203_u32.div_ceil(stride), 141_u32.div_ceil(stride))
+            );
+        }
+
+        // The preview comes from the copy reduced to fit half the budget
+        assert_eq!(decoded.frames[0].preview.size, [102, 71]);
+        assert_eq!(thumbnail(&path, SMALL_BUDGET)?.size, [184, 128]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn oversized_jpegs_without_restart_markers_explain_the_limit() {
+        let error = decode(&fixture("no-restart.jpg"), SMALL_BUDGET)
+            .err()
+            .expect("Decode exceeded its budget");
+
+        assert!(format!("{error:#}").contains("image memory limit"));
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod system_trash {
     use crate::services::system_trash::delete;
@@ -281,7 +364,9 @@ mod worker {
 mod tiles {
     use std::sync::Arc;
 
-    use crate::services::tiles::{TileSource, tile_level, tile_span};
+    use egui::vec2;
+
+    use crate::services::tiles::{TileKey, TileSource, tile_level, tile_span};
 
     #[test]
     fn tile_levels_supply_at_least_the_requested_density() {
@@ -297,6 +382,34 @@ mod tiles {
         let raster = TileSource::Raster(Arc::new(image::RgbaImage::new(1, 1)));
 
         assert_eq!(raster.max_density(), 1.0);
+    }
+
+    #[test]
+    fn neighboring_levels_cover_the_same_region() {
+        let size = vec2(50_000.0, 30_000.0);
+        let key = TileKey {
+            generation: 3,
+            frame: 0,
+            level: 1,
+            x: 5,
+            y: 2,
+        };
+
+        // A coarser tile contains the region, and finer tiles split it into quarters
+        let ancestor = key.ancestor(2).expect("Coarser level");
+        assert_eq!((ancestor.level, ancestor.x, ancestor.y), (3, 1, 0));
+        assert!(ancestor.core(size).contains_rect(key.core(size)));
+
+        let children = key.children().expect("Finer level");
+        let union = children
+            .iter()
+            .map(|child| child.core(size))
+            .reduce(|a, b| a.union(b))
+            .expect("Four children");
+        assert_eq!(union, key.core(size));
+        assert!(children.iter().all(|child| child.generation == 3));
+
+        assert!(key.ancestor(7).is_none());
     }
 }
 

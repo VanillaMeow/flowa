@@ -150,7 +150,7 @@ The image is centered in the canvas. Horizontal/vertical flips apply in source c
 
 The shader must sample a texture in the same frame it is uploaded, which egui's own textures cannot guarantee from a callback. `ui/rendering/image_texture.rs` therefore creates preview and tile textures on the window's device, registers them with egui for the mesh path, and keeps a bind group for the shader. Without an attached renderer, as in UI tests, it falls back to egui textures drawn without adjustments.
 
-Each tile has a source rectangle and a texture. The renderer calculates visible source bounds, picks a power-of-two resolution level, and paints transformed quads. A one-sample overlap provides neighboring pixels for bilinear filtering. Painting a tile first restores the canvas/checkerboard in its core region so semitransparent pixels do not blend twice over the underlying preview.
+Each tile has a source rectangle and a texture. The renderer calculates visible source bounds, picks a power-of-two resolution level, and paints transformed quads. A one-sample overlap provides neighboring pixels for bilinear filtering. Painting a tile first restores the canvas/checkerboard in its core region so semitransparent pixels do not blend twice over the underlying preview. Until a tile arrives, a resident tile up to three levels coarser, or the resident tiles one level finer, stands in over its region, so a zoom step never drops back to the preview.
 
 ## Decoding
 
@@ -158,7 +158,9 @@ Each tile has a source rectangle and a texture. The renderer calculates visible 
 
 Pixel sizes are `[u32; 2]` outside the UI, which uses egui's `Vec2`. `utils/size.rs` fits sizes into boxes, either shrinking only or scaling both ways, and `services/resize.rs` resamples pixels.
 
-`VectorFile` parses SVGs into a `viewer/vector.rs` `VectorImage`, which renders any region at any scale. A decoded SVG keeps it beside pixels at the intrinsic size, which copying and exporting use. Its preview and thumbnail are rendered to fill their full size, and fitting always enlarges it. A `TileSource` is either raster pixels, which stop adding detail at one sample per pixel, or a `VectorImage`, which renders tiles at finer levels past 100% zoom so SVGs stay sharp at any magnification.
+`VectorFile` parses SVGs into a `viewer/vector.rs` `VectorImage`, which renders any region at any scale. A decoded SVG keeps it beside pixels at the intrinsic size, which copying and exporting use. Its preview and thumbnail are rendered to fill their full size, and fitting always enlarges it. A `TileSource` is raster pixels, which stop adding detail at one sample per pixel; a `VectorImage`, which renders tiles at finer levels past 100% zoom so SVGs stay sharp at any magnification; or a `RegionSource`, for images too large to hold whole.
+
+`jpeg_header.rs` reads JPEG headers without the image data, because the image crate loads a whole JPEG into memory before reporting its size. A JPEG whose RGBA pixels exceed the image memory limit opens through `banded/` when it is sequential, has three components, needs no EXIF rotation, and has restart markers at MCU-row boundaries. A restart marker resets the entropy decoder, so the rows up to the next one decode independently. `banded/index.rs` finds the markers in one pass over the file. A band decode gives zune-jpeg the original headers, with the frame height rewritten, plus only that band's data. Vertically subsampled files decode one extra band on each side, so chroma is interpolated from real neighbors and bands match a whole-image decode exactly. Opening decodes every band in parallel into an RGB copy reduced by a power of two to fit half the limit, which the preview and coarse tiles come from. Finer tiles decode the full-width band of rows they span, and the most recent bands are cached within the other half of the limit, keeping at least four so the tile rows on screen never evict each other. `DecodedImage::regions` holds this `BandedJpeg` as a viewer `RegionSource`, and its frame holds only the preview, so copying and exporting are refused. Filmstrip thumbnails decode one row from evenly spaced bands. Files that cannot be banded still report the limit.
 
 ## Dragging files out
 
@@ -174,4 +176,4 @@ Rotation and flips never modify the original file. Exports encode a temporary si
 
 ## Scope
 
-The large-image renderer reduces GPU memory pressure and upload latency, but decoding still requires CPU memory for the complete image. Adding true region decoders should preserve the `TileKey`/source-rectangle model while replacing the `Arc<RgbaImage>` source. Full HDR or monitor-specific color management would require a higher-precision texture path and explicit display transforms.
+The large-image renderer reduces GPU memory pressure and upload latency. Decoding still needs CPU memory for the complete image, except for JPEGs with restart markers. Other huge formats could implement `RegionSource`, for example by streaming one pass into a tile pyramid on disk. Full HDR or monitor-specific color management would require a higher-precision texture path and explicit display transforms.

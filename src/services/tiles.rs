@@ -11,7 +11,7 @@ use super::{
     worker::{Generation, Tagged, Worker},
 };
 use crate::viewer::{
-    image_session::{DecodedImage, ImageFrame},
+    image_session::{DecodedImage, ImageFrame, RegionSource},
     vector::VectorImage,
 };
 
@@ -37,6 +37,33 @@ impl TileKey {
         let min = pos2(self.x as f32 * span, self.y as f32 * span);
 
         Rect::from_min_max(min, (min + Vec2::splat(span)).min(size.to_pos2()))
+    }
+
+    /// The tile `levels` coarser that contains this one
+    pub fn ancestor(self, levels: u8) -> Option<Self> {
+        let level = self.level.checked_add(i8::try_from(levels).ok()?)?;
+
+        (level <= COARSEST_LEVEL).then_some(Self {
+            level,
+            x: self.x >> levels,
+            y: self.y >> levels,
+            ..self
+        })
+    }
+
+    /// The four tiles one level finer that this one covers
+    pub fn children(self) -> Option<[Self; 4]> {
+        let level = self
+            .level
+            .checked_sub(1)
+            .filter(|level| *level >= FINEST_LEVEL)?;
+
+        Some([(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dx, dy)| Self {
+            level,
+            x: self.x * 2 + dx,
+            y: self.y * 2 + dy,
+            ..self
+        }))
     }
 
     /// The core with a one-sample overlap, which prevents seams in bilinear filtering
@@ -71,10 +98,15 @@ fn sample_stride(level: i8) -> f32 {
 pub enum TileSource {
     Raster(Arc<RgbaImage>),
     Vector(Arc<VectorImage>),
+    Regions(Arc<dyn RegionSource>),
 }
 
 impl TileSource {
     pub fn new(image: &DecodedImage, frame: &ImageFrame) -> Self {
+        if let Some(source) = &image.regions {
+            return Self::Regions(Arc::clone(source));
+        }
+
         match &image.vector {
             Some(vector) => Self::Vector(Arc::clone(vector)),
             None => Self::Raster(Arc::clone(&frame.pixels)),
@@ -84,7 +116,7 @@ impl TileSource {
     /// Samples per image pixel beyond which tiles add no detail
     pub fn max_density(&self) -> f32 {
         match self {
-            Self::Raster(_) => 1.0,
+            Self::Raster(_) | Self::Regions(_) => 1.0,
             Self::Vector(_) => 1.0 / sample_stride(FINEST_LEVEL),
         }
     }
@@ -93,6 +125,7 @@ impl TileSource {
         let [width, height] = match self {
             Self::Raster(pixels) => [pixels.width(), pixels.height()],
             Self::Vector(vector) => vector.size(),
+            Self::Regions(source) => source.size(),
         };
 
         vec2(width as f32, height as f32)
@@ -108,6 +141,7 @@ impl TileSource {
         let (tile, source) = match self {
             Self::Raster(pixels) => raster_tile(pixels, bounds, key.level)?,
             Self::Vector(vector) => vector_tile(vector, bounds, key.level)?,
+            Self::Regions(source) => region_tile(source.as_ref(), bounds, key.level)?,
         };
 
         Some(TileResult {
@@ -152,14 +186,7 @@ fn raster_tile(
     bounds: Rect,
     level: i8,
 ) -> Option<(RgbaImage, Rect)> {
-    // Raster levels start at one sample per pixel, so the bounds are whole pixels
-    let stride = 1_u32 << u32::try_from(level).ok()?;
-    let region = Region {
-        x: bounds.min.x as u32,
-        y: bounds.min.y as u32,
-        width: bounds.width() as u32,
-        height: bounds.height() as u32,
-    };
+    let (region, stride) = pixel_region(bounds, level)?;
 
     let tile = if stride == 1 {
         let crop = image::imageops::crop_imm(
@@ -176,6 +203,39 @@ fn raster_tile(
     };
 
     Some((tile, bounds))
+}
+
+/// Reads the tile's pixels from a source too large to hold whole
+fn region_tile(
+    source: &dyn RegionSource,
+    bounds: Rect,
+    level: i8,
+) -> Option<(RgbaImage, Rect)> {
+    let (region, stride) = pixel_region(bounds, level)?;
+    let origin = [region.x, region.y];
+    let size = [region.width, region.height];
+
+    match source.read(origin, size, stride) {
+        Ok(tile) => Some((tile, bounds)),
+        Err(error) => {
+            log::warn!("Could not read an image tile: {error:#}");
+            None
+        }
+    }
+}
+
+/// The whole pixels a tile covers and the pixels per sample at its level
+fn pixel_region(bounds: Rect, level: i8) -> Option<(Region, u32)> {
+    // Raster levels start at one sample per pixel, so the bounds are whole pixels
+    let stride = 1_u32 << u32::try_from(level).ok()?;
+    let region = Region {
+        x: bounds.min.x as u32,
+        y: bounds.min.y as u32,
+        width: bounds.width() as u32,
+        height: bounds.height() as u32,
+    };
+
+    Some((region, stride))
 }
 
 /// Renders the tile's region of an SVG at the level's sample density
