@@ -64,6 +64,11 @@ impl<'a> RasterFile<'a> {
     pub fn decode(&self) -> Result<Decoded> {
         let reader = self.reader()?;
 
+        // Images over the budget open band by band when their format allows it
+        if let Some(decoded) = banded::open(self.path, reader.format(), self.budget)? {
+            return Ok(decoded);
+        }
+
         match reader.format() {
             Some(ImageFormat::Gif) => {
                 let decoder = self.gif()?;
@@ -93,10 +98,6 @@ impl<'a> RasterFile<'a> {
                     ColorConversion::new(decoder.icc_profile()?.as_deref());
                 self.animation(decoder.apng()?.into_frames(), conversion)
             }
-            Some(ImageFormat::Jpeg) => match self.oversized_jpeg() {
-                Some(header) => self.banded(header),
-                None => self.still(reader.into_decoder()?),
-            },
             _ => self.still(reader.into_decoder()?),
         }
     }
@@ -105,14 +106,10 @@ impl<'a> RasterFile<'a> {
     pub fn thumbnail(&self) -> Result<ColorImage> {
         let reader = self.reader()?;
 
-        if reader.format() == Some(ImageFormat::Jpeg)
-            && let Some(header) = self.oversized_jpeg()
+        if let Some(thumbnail) =
+            banded::thumbnail(self.path, reader.format(), self.budget)?
         {
-            if !banded::supports(&header) {
-                self.budget.check_pixels(header.size)?;
-            }
-
-            return banded::thumbnail(self.path, header);
+            return Ok(thumbnail);
         }
 
         let (pixels, conversion) = self.upright(reader.into_decoder()?)?;
@@ -165,23 +162,6 @@ impl<'a> RasterFile<'a> {
         }
 
         Ok(Some(PreloadEstimate::new(size, source_bytes)))
-    }
-
-    /// The header of a JPEG whose pixels exceed the budget, read before the image
-    /// crate loads the whole file into memory
-    fn oversized_jpeg(&self) -> Option<JpegHeader> {
-        let header = JpegHeader::read(self.path).ok()?;
-
-        (!self.budget.allows(rgba_bytes(header.size))).then_some(header)
-    }
-
-    /// Decodes an oversized JPEG band by band, or explains the limit when it cannot be
-    fn banded(&self, header: JpegHeader) -> Result<Decoded> {
-        if !banded::supports(&header) {
-            self.budget.check_pixels(header.size)?;
-        }
-
-        banded::decode(self.path, header, self.budget)
     }
 
     fn still(&self, decoder: impl ImageDecoder) -> Result<Decoded> {

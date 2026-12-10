@@ -9,7 +9,7 @@ use fast_image_resize::{
     FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer,
     images::{Image, ImageRef},
 };
-use image::{RgbImage, RgbaImage};
+use image::RgbaImage;
 
 /// A rectangle of source pixels
 #[derive(Clone, Copy, Debug)]
@@ -38,16 +38,26 @@ pub fn downscale(
     Ok(output)
 }
 
-/// Shrinks opaque RGB pixels, optionally from a region of the source
-pub fn downscale_rgb(
-    pixels: &RgbImage,
+/// Shrinks packed RGB, or straight-alpha RGBA when `channels` is four, optionally
+/// from a region of the source
+pub fn downscale_packed(
+    data: &[u8],
+    source: [u32; 2],
+    channels: usize,
     region: Option<Region>,
     size: [u32; 2],
-) -> Result<RgbImage> {
-    let mut output = RgbImage::new(size[0], size[1]);
-    Resizer::new().resize(pixels, &mut output, &cropped_box_filter(region))?;
+) -> Result<Vec<u8>> {
+    let pixel_type = if channels == 4 {
+        PixelType::U8x4
+    } else {
+        PixelType::U8x3
+    };
 
-    Ok(output)
+    let source = ImageRef::new(source[0], source[1], data, pixel_type)?;
+    let mut output = Image::new(size[0], size[1], pixel_type);
+    Resizer::new().resize(&source, &mut output, &cropped_box_filter(region))?;
+
+    Ok(output.into_vec())
 }
 
 fn cropped_box_filter(region: Option<Region>) -> ResizeOptions {

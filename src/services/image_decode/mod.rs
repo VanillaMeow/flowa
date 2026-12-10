@@ -124,14 +124,21 @@ impl Budget {
     fn check_pixels(self, size: [u32; 2]) -> Result<()> {
         ensure!(size[0] > 0 && size[1] > 0, "The image has no pixels");
 
-        let bytes = rgba_bytes(size);
-        ensure!(
-            self.allows(bytes),
-            "This image needs at least {} MiB of decoded memory. Increase the image memory limit in Preferences.",
-            (bytes / MIB) + 1
-        );
+        if !self.allows(rgba_bytes(size)) {
+            return Err(self.limit_error(size));
+        }
 
         Ok(())
+    }
+
+    /// Explains that an image this size needs a higher limit
+    fn limit_error(self, size: [u32; 2]) -> anyhow::Error {
+        let bytes = rgba_bytes(size);
+
+        anyhow::anyhow!(
+            "This image needs at least {} MiB of decoded memory. Increase the image memory limit in Preferences.",
+            (bytes / MIB) + 1
+        )
     }
 }
 

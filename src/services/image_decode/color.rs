@@ -18,9 +18,16 @@ impl ColorConversion {
         Self::for_format(icc, lcms2::PixelFormat::RGBA_8)
     }
 
-    /// Converts packed RGB pixels, which band decoding keeps to save memory
-    pub fn rgb(icc: Option<&[u8]>) -> Self {
-        Self::for_format(icc, lcms2::PixelFormat::RGB_8)
+    /// Converts packed RGB, or RGBA when `channels` is four, as band decoding keeps
+    /// opaque images without an alpha channel
+    pub fn for_channels(icc: Option<&[u8]>, channels: usize) -> Self {
+        let format = if channels == 4 {
+            lcms2::PixelFormat::RGBA_8
+        } else {
+            lcms2::PixelFormat::RGB_8
+        };
+
+        Self::for_format(icc, format)
     }
 
     fn for_format(icc: Option<&[u8]>, format: lcms2::PixelFormat) -> Self {

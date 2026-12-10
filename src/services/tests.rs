@@ -87,7 +87,8 @@ mod image_decode {
     #[test]
     fn decode_respects_memory_budget_and_sizes_previews() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let path = dir.path().join("wide.png");
+        // BMP has no bands, so exceeding the budget fails instead of opening in bands
+        let path = dir.path().join("wide.bmp");
         RgbaImage::new(640, 320).save(&path)?;
 
         let error = decode(&path, 1024)
@@ -174,10 +175,11 @@ mod image_decode {
     }
 }
 
-mod banded_jpeg {
+mod banded {
     use std::path::{Path, PathBuf};
 
     use anyhow::Result;
+    use image::{DynamicImage, ImageBuffer, Luma, LumaA, Rgb, Rgba, RgbaImage};
 
     use crate::{
         services::image_decode::{decode, thumbnail},
@@ -186,6 +188,8 @@ mod banded_jpeg {
 
     /// Below the 203 × 141 fixtures' RGBA size, so they open band by band
     const SMALL_BUDGET: u64 = 60_000;
+    /// Tall enough for several TIFF strips and spooled PNG bands
+    const TALL: [u32; 2] = [203, 5000];
 
     fn fixture(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -193,34 +197,120 @@ mod banded_jpeg {
             .join(name)
     }
 
+    /// A deterministic pattern that changes along both axes
+    fn pattern(x: u32, y: u32) -> [u8; 4] {
+        [
+            (x * 7 + y * 3) as u8,
+            (x * 2 + y * 11) as u8,
+            (x ^ y) as u8,
+            (x * 5 + y) as u8 | 0x80,
+        ]
+    }
+
+    /// Reads the whole image band by band and checks it against a whole decode
+    fn assert_bands_match(path: &Path) -> Result<RgbaImage> {
+        let whole = decode(path, 32 * MIB)?;
+        assert!(whole.regions.is_none());
+
+        let decoded = decode(path, SMALL_BUDGET)?;
+        let source = decoded.regions.as_ref().expect("Banded decode");
+        assert!(!decoded.full_resolution());
+        assert_eq!(decoded.size, whole.size);
+
+        let banded = source.read([0, 0], decoded.size, 1)?;
+        assert_eq!(&banded, whole.frames[0].pixels.as_ref());
+
+        Ok(banded)
+    }
+
     #[test]
-    fn bands_decode_the_same_pixels_as_a_whole_image() -> Result<()> {
+    fn jpeg_bands_decode_the_same_pixels_as_a_whole_image() -> Result<()> {
         // One file has two restart intervals per MCU row, the other two MCU rows per
         // interval with vertically subsampled chroma
         for name in ["restart-444.jpg", "restart-420.jpg"] {
             let path = fixture(name);
-            let whole = decode(&path, 32 * MIB)?;
-            assert!(whole.regions.is_none());
-
-            let decoded = decode(&path, SMALL_BUDGET)?;
-            let banded = decoded.regions.as_ref().expect("Banded decode");
-            assert_eq!(decoded.size, [203, 141]);
-            assert!(!decoded.full_resolution());
-            assert_eq!(
-                &banded.read([0, 0], [203, 141], 1)?,
-                whole.frames[0].pixels.as_ref()
-            );
+            let whole = assert_bands_match(&path)?;
 
             // A region read from the middle matches the same crop of the whole image
-            let expected = image::imageops::crop_imm(
-                whole.frames[0].pixels.as_ref(),
-                40,
-                37,
-                90,
-                61,
-            )
-            .to_image();
-            assert_eq!(banded.read([40, 37], [90, 61], 1)?, expected);
+            let decoded = decode(&path, SMALL_BUDGET)?;
+            let source = decoded.regions.as_ref().expect("Banded decode");
+            let expected = image::imageops::crop_imm(&whole, 40, 37, 90, 61).to_image();
+            assert_eq!(source.read([40, 37], [90, 61], 1)?, expected);
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn tiff_strips_and_tiles_decode_the_same_pixels_as_a_whole_image() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+
+        // The image crate writes strips; the fixture holds 64 × 64 tiles
+        let rgb = ImageBuffer::from_fn(TALL[0], TALL[1], |x, y| {
+            let [r, g, b, _] = pattern(x, y);
+            Rgb([r, g, b])
+        });
+        let strips = dir.path().join("strips.tif");
+        rgb.save(&strips)?;
+
+        let rgba = ImageBuffer::from_fn(TALL[0], TALL[1], |x, y| Rgba(pattern(x, y)));
+        let alpha = dir.path().join("alpha.tif");
+        rgba.save(&alpha)?;
+
+        for path in [strips, alpha, fixture("tiled.tif")] {
+            assert_bands_match(&path)?;
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn sixteen_bit_gray_tiffs_open_within_one_level() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("deep.tif");
+        let gray = ImageBuffer::from_fn(TALL[0], TALL[1], |x, y| {
+            Luma([(x * 300 + y * 17) as u16])
+        });
+        DynamicImage::ImageLuma16(gray).save(&path)?;
+
+        let whole = decode(&path, 32 * MIB)?;
+        let decoded = decode(&path, SMALL_BUDGET)?;
+        let banded = decoded.regions.as_ref().expect("Banded decode");
+        let banded = banded.read([0, 0], TALL, 1)?;
+
+        // Both decoders drop the low byte, rounding differently
+        for (left, right) in banded.pixels().zip(whole.frames[0].pixels.pixels()) {
+            assert!(left.0.iter().zip(right.0).all(|(a, b)| a.abs_diff(b) <= 1));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn png_bands_stream_through_the_disk_cache() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+
+        let rgb = dir.path().join("rgb.png");
+        ImageBuffer::from_fn(TALL[0], TALL[1], |x, y| {
+            let [r, g, b, _] = pattern(x, y);
+            Rgb([r, g, b])
+        })
+        .save(&rgb)?;
+
+        let rgba = dir.path().join("rgba.png");
+        ImageBuffer::from_fn(TALL[0], TALL[1], |x, y| Rgba(pattern(x, y)))
+            .save(&rgba)?;
+
+        let gray = dir.path().join("gray.png");
+        ImageBuffer::from_fn(TALL[0], TALL[1], |x, y| {
+            let [value, _, _, alpha] = pattern(x, y);
+            LumaA([value, alpha])
+        })
+        .save(&gray)?;
+
+        for path in [&rgb, &rgba, &gray] {
+            assert_bands_match(path)?;
+            assert_eq!(thumbnail(path, SMALL_BUDGET)?.size, [5, 128]);
         }
 
         Ok(())
@@ -230,10 +320,10 @@ mod banded_jpeg {
     fn coarse_reads_and_thumbnails_come_out_at_their_sizes() -> Result<()> {
         let path = fixture("restart-444.jpg");
         let decoded = decode(&path, SMALL_BUDGET)?;
-        let banded = decoded.regions.as_ref().expect("Banded decode");
+        let source = decoded.regions.as_ref().expect("Banded decode");
 
         for stride in [2, 4, 8] {
-            let tile = banded.read([0, 0], [203, 141], stride)?;
+            let tile = source.read([0, 0], [203, 141], stride)?;
             assert_eq!(
                 tile.dimensions(),
                 (203_u32.div_ceil(stride), 141_u32.div_ceil(stride))
@@ -242,13 +332,16 @@ mod banded_jpeg {
 
         // The preview comes from the copy reduced to fit half the budget
         assert_eq!(decoded.frames[0].preview.size, [102, 71]);
-        assert_eq!(thumbnail(&path, SMALL_BUDGET)?.size, [184, 128]);
+
+        for path in [path, fixture("tiled.tif")] {
+            assert_eq!(thumbnail(&path, SMALL_BUDGET)?.size, [184, 128]);
+        }
 
         Ok(())
     }
 
     #[test]
-    fn oversized_jpegs_without_restart_markers_explain_the_limit() {
+    fn oversized_images_without_bands_explain_the_limit() {
         let error = decode(&fixture("no-restart.jpg"), SMALL_BUDGET)
             .err()
             .expect("Decode exceeded its budget");
