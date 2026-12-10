@@ -1,8 +1,8 @@
 //! Images too large to hold in memory, decoded band by band
 //!
 //! A band is a run of rows that decodes without the rows above it: the rows between
-//! JPEG restart markers, a TIFF strip or row of tiles, or a block that a streaming
-//! pass spooled to disk. Opening an image keeps a reduced copy in memory, which the
+//! JPEG restart markers, a TIFF strip or row of tiles, or the PNG rows after a
+//! decompressor checkpoint. Opening an image keeps a reduced copy in memory, which the
 //! preview and coarse tiles come from, and finer tiles decode only the bands they span.
 //! Pixels stay RGB unless the image has alpha
 
@@ -10,7 +10,6 @@ mod jpeg;
 mod pixels;
 mod png;
 mod restart_index;
-mod spool;
 mod tiff;
 
 use std::{
@@ -58,6 +57,11 @@ trait BandSource: Send + Sync {
 
     /// Decodes exactly `rows` at full resolution
     fn decode_rows(&self, rows: Range<u32>) -> Result<Pixels>;
+
+    /// What the source keeps in memory to decode bands, such as checkpoints
+    fn memory_bytes(&self) -> u64 {
+        0
+    }
 }
 
 /// What a file's header says about opening it in bands
@@ -283,7 +287,7 @@ impl RegionSource for BandedImage {
 
     /// The reduced copy plus the most that cached bands may hold
     fn memory_bytes(&self) -> u64 {
-        self.pyramid.byte_len() + self.lock_cache().limit
+        self.pyramid.byte_len() + self.lock_cache().limit + self.source.memory_bytes()
     }
 
     /// Reads in sRGB, from the reduced copy when it is detailed enough

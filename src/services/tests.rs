@@ -188,7 +188,7 @@ mod banded {
 
     /// Below the 203 × 141 fixtures' RGBA size, so they open band by band
     const SMALL_BUDGET: u64 = 60_000;
-    /// Tall enough for several TIFF strips and spooled PNG bands
+    /// Tall enough for several TIFF strips and PNG checkpoints
     const TALL: [u32; 2] = [203, 5000];
 
     fn fixture(name: &str) -> PathBuf {
@@ -287,7 +287,7 @@ mod banded {
     }
 
     #[test]
-    fn png_bands_stream_through_the_disk_cache() -> Result<()> {
+    fn png_bands_resume_from_checkpoints() -> Result<()> {
         let dir = tempfile::tempdir()?;
 
         let rgb = dir.path().join("rgb.png");
@@ -312,6 +312,129 @@ mod banded {
             assert_bands_match(path)?;
             assert_eq!(thumbnail(path, SMALL_BUDGET)?.size, [5, 128]);
         }
+
+        Ok(())
+    }
+
+    /// Writes a tall PNG with the png crate, which can store every color type
+    fn write_png(
+        path: &Path,
+        color: png::ColorType,
+        depth: png::BitDepth,
+        configure: impl FnOnce(&mut png::Encoder<'_, std::io::BufWriter<std::fs::File>>),
+    ) -> Result<()> {
+        let [width, height] = TALL;
+        let samples = match color {
+            png::ColorType::Grayscale | png::ColorType::Indexed => 1,
+            png::ColorType::GrayscaleAlpha => 2,
+            png::ColorType::Rgb => 3,
+            png::ColorType::Rgba => 4,
+        };
+        let row_bytes = (width as usize * samples * depth as usize).div_ceil(8);
+        let data: Vec<u8> = (0..height as usize * row_bytes)
+            .map(|index| (index * 31 + index / row_bytes * 7) as u8)
+            .collect();
+
+        let file = std::io::BufWriter::new(std::fs::File::create(path)?);
+        let mut encoder = png::Encoder::new(file, width, height);
+        encoder.set_color(color);
+        encoder.set_depth(depth);
+        configure(&mut encoder);
+
+        encoder.write_header()?.write_image_data(&data)?;
+        Ok(())
+    }
+
+    #[test]
+    fn every_png_color_type_converts_like_the_usual_decoder() -> Result<()> {
+        use png::{BitDepth, ColorType};
+
+        let dir = tempfile::tempdir()?;
+        let palette: Vec<u8> = (0..=255_u8).flat_map(|i| [i, 255 - i, i / 2]).collect();
+        let alphas: Vec<u8> = (0..=255_u8).map(|i| i.wrapping_mul(3)).collect();
+
+        let cases: [(&str, ColorType, BitDepth, Option<Vec<u8>>); 7] = [
+            ("palette", ColorType::Indexed, BitDepth::Eight, Some(alphas)),
+            ("palette4", ColorType::Indexed, BitDepth::Four, None),
+            ("gray1", ColorType::Grayscale, BitDepth::One, None),
+            ("gray2", ColorType::Grayscale, BitDepth::Two, None),
+            (
+                "gray-key",
+                ColorType::Grayscale,
+                BitDepth::Eight,
+                Some(vec![0, 62]),
+            ),
+            (
+                "rgb-key",
+                ColorType::Rgb,
+                BitDepth::Eight,
+                Some(vec![0, 31, 0, 62, 0, 93]),
+            ),
+            ("rgb16", ColorType::Rgb, BitDepth::Sixteen, None),
+        ];
+
+        for (name, color, depth, transparency) in cases {
+            let path = dir.path().join(format!("{name}.png"));
+            write_png(&path, color, depth, |encoder| {
+                if color == ColorType::Indexed {
+                    encoder.set_palette(palette.clone());
+                }
+                if let Some(transparency) = transparency {
+                    encoder.set_trns(transparency);
+                }
+            })?;
+
+            let whole = decode(&path, 32 * MIB)?;
+            let decoded = decode(&path, SMALL_BUDGET)?;
+            let source = decoded.regions.as_ref().expect("Banded decode");
+            let banded = source.read([0, 0], TALL, 1)?;
+
+            // Sixteen-bit samples may round differently when narrowed
+            let pairs = banded.pixels().zip(whole.frames[0].pixels.pixels());
+            for (left, right) in pairs {
+                let close = left.0.iter().zip(right.0).all(|(a, b)| a.abs_diff(b) <= 1);
+                assert!(close, "{name}: {left:?} differs from {right:?}");
+            }
+        }
+
+        Ok(())
+    }
+
+    /// The CRC-32 that PNG chunks carry
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = u32::MAX;
+
+        for &byte in bytes {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                crc = if crc & 1 == 1 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+
+        !crc
+    }
+
+    #[test]
+    fn interlaced_pngs_explain_the_limit() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("interlaced.png");
+        write_png(&path, png::ColorType::Rgb, png::BitDepth::Eight, |_| {})?;
+
+        // The encoder cannot interlace, so set the IHDR flag and refresh its checksum
+        let mut bytes = std::fs::read(&path)?;
+        bytes[28] = 1;
+        let checksum = crc32(&bytes[12..29]);
+        bytes[29..33].copy_from_slice(&checksum.to_be_bytes());
+        std::fs::write(&path, bytes)?;
+
+        let error = decode(&path, SMALL_BUDGET)
+            .err()
+            .expect("Decode exceeded its budget");
+        assert!(format!("{error:#}").contains("image memory limit"));
 
         Ok(())
     }
