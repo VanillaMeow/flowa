@@ -137,7 +137,7 @@ impl<'a> RasterFile<'a> {
                     return Ok(None);
                 }
 
-                decoder_estimate(&decoder, 0)
+                decoder_estimate(&decoder)
             }
             Some(ImageFormat::WebP) => {
                 let decoder = self.webp()?;
@@ -146,7 +146,7 @@ impl<'a> RasterFile<'a> {
                     return Ok(None);
                 }
 
-                decoder_estimate(&decoder, 0)
+                decoder_estimate(&decoder)
             }
             Some(ImageFormat::Jpeg) if let Ok(header) = JpegHeader::read(self.path) => {
                 // The image crate reads the whole file before decoding, and CMYK
@@ -163,7 +163,7 @@ impl<'a> RasterFile<'a> {
                 Some(PreloadEstimate::new(header.size, decoded, frame, input))
             }
             Some(ImageFormat::Jpeg | ImageFormat::Bmp | ImageFormat::Qoi) => {
-                decoder_estimate(&reader.into_decoder()?, 0)
+                decoder_estimate(&reader.into_decoder()?)
             }
             _ => return Ok(None),
         };
@@ -282,11 +282,9 @@ impl<'a> RasterFile<'a> {
     }
 }
 
-/// Estimates a still from its decoder, whose output narrows to 8 bits per channel
-fn decoder_estimate(
-    decoder: &impl ImageDecoder,
-    input: u64,
-) -> Option<PreloadEstimate> {
+/// Estimates a still from its decoder, which streams its input and whose output
+/// narrows to 8 bits per channel
+fn decoder_estimate(decoder: &impl ImageDecoder) -> Option<PreloadEstimate> {
     let size: [u32; 2] = decoder.dimensions().into();
 
     if size.contains(&0) {
@@ -296,12 +294,7 @@ fn decoder_estimate(
     let channels = decoder.color_type().channel_count();
     let frame = frame_bytes(size, channels);
 
-    Some(PreloadEstimate::new(
-        size,
-        decoder.total_bytes(),
-        frame,
-        input,
-    ))
+    Some(PreloadEstimate::new(size, decoder.total_bytes(), frame, 0))
 }
 
 /// An upper bound on the memory a frame's preview keeps
