@@ -5,14 +5,15 @@ use std::{fs::File, io::BufReader, path::Path, time::Duration};
 use anyhow::{Result, ensure};
 use egui::ColorImage;
 use image::{
-    AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbaImage,
+    AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader,
     codecs::{gif::GifDecoder, png::PngDecoder, webp::WebPDecoder},
     metadata::Orientation,
 };
 
 use super::{
     Budget, Decoded, PREVIEW_EDGE, THUMBNAIL_SIZE, banded, color::ColorConversion,
-    color_image, jpeg_header::JpegHeader, make_frame, resize, rgba_bytes, size,
+    color_image_of, frame_bytes, frame_pixels, jpeg_header::JpegHeader, make_frame,
+    resize, rgba_bytes, size,
 };
 
 const MAX_ANIMATION_FRAMES: usize = 2000;
@@ -29,19 +30,20 @@ pub struct PreloadEstimate {
 }
 
 impl PreloadEstimate {
-    fn new(size: [u32; 2], source_bytes: u64) -> Self {
-        let pixels = rgba_bytes(size);
+    /// Estimates from the decoder's own output, the 8-bit frame it narrows to, and any
+    /// input the decoder reads into memory first
+    fn new(size: [u32; 2], decoded: u64, frame: u64, input: u64) -> Self {
         let preview = preview_bytes(size);
         let thumbnail = rgba_bytes([
             size[0].min(THUMBNAIL_SIZE[0]),
             size[1].min(THUMBNAIL_SIZE[1]),
         ]);
-        let retained = pixels.saturating_add(preview).saturating_add(thumbnail);
+        let retained = frame.saturating_add(preview).saturating_add(thumbnail);
 
-        // Decoding holds the source buffer, its RGBA conversion, and an oriented copy at once
-        let working = source_bytes
-            .max(pixels)
-            .saturating_mul(3)
+        // Decoding holds the input, the decoded pixels, and a narrowed or rotated copy
+        let working = input
+            .saturating_add(decoded)
+            .saturating_add(frame)
             .saturating_add(preview)
             .saturating_add(thumbnail);
 
@@ -72,7 +74,8 @@ impl<'a> RasterFile<'a> {
         match reader.format() {
             Some(ImageFormat::Gif) => {
                 let decoder = self.gif()?;
-                self.budget.check_pixels(decoder.dimensions().into())?;
+                let size = decoder.dimensions().into();
+                self.budget.check(size, rgba_bytes(size))?;
 
                 self.animation(decoder.into_frames(), ColorConversion::new(None))
             }
@@ -113,12 +116,12 @@ impl<'a> RasterFile<'a> {
         }
 
         let (pixels, conversion) = self.upright(reader.into_decoder()?)?;
-        let thumbnail_size =
-            size::shrink_to_fit(pixels.dimensions().into(), THUMBNAIL_SIZE);
-        let mut small = resize::downscale(&pixels, None, thumbnail_size)?;
+        let full = [pixels.width(), pixels.height()];
+        let thumbnail_size = size::shrink_to_fit(full, THUMBNAIL_SIZE);
+        let mut small = resize::downscale_image(&pixels, None, thumbnail_size)?;
 
-        conversion.apply(&mut small);
-        Ok(color_image(&small))
+        conversion.apply_image(&mut small);
+        Ok(color_image_of(&small))
     }
 
     /// Only static JPEG, PNG, WebP, BMP, and QOI images qualify, since their headers
@@ -126,7 +129,7 @@ impl<'a> RasterFile<'a> {
     pub fn preload_estimate(&self) -> Result<Option<PreloadEstimate>> {
         let reader = self.reader()?;
 
-        let (size, source_bytes): ([u32; 2], u64) = match reader.format() {
+        let estimate = match reader.format() {
             Some(ImageFormat::Png) => {
                 let decoder = self.png()?;
 
@@ -134,7 +137,7 @@ impl<'a> RasterFile<'a> {
                     return Ok(None);
                 }
 
-                (decoder.dimensions().into(), decoder.total_bytes())
+                decoder_estimate(&decoder, 0)
             }
             Some(ImageFormat::WebP) => {
                 let decoder = self.webp()?;
@@ -143,30 +146,34 @@ impl<'a> RasterFile<'a> {
                     return Ok(None);
                 }
 
-                (decoder.dimensions().into(), decoder.total_bytes())
+                decoder_estimate(&decoder, 0)
             }
             Some(ImageFormat::Jpeg) if let Ok(header) = JpegHeader::read(self.path) => {
-                // Decoded JPEGs hold three bytes per pixel before the RGBA conversion
-                let [width, height] = header.size.map(u64::from);
-                (header.size, width * height * 3)
+                // The image crate reads the whole file before decoding, and CMYK
+                // becomes RGB
+                let channels = header.components.min(3);
+                let decoded = frame_bytes(header.size, header.components);
+                let frame = frame_bytes(header.size, channels);
+                let input = self.path.metadata()?.len();
+
+                if header.size.contains(&0) {
+                    return Ok(None);
+                }
+
+                Some(PreloadEstimate::new(header.size, decoded, frame, input))
             }
             Some(ImageFormat::Jpeg | ImageFormat::Bmp | ImageFormat::Qoi) => {
-                let decoder = reader.into_decoder()?;
-                (decoder.dimensions().into(), decoder.total_bytes())
+                decoder_estimate(&reader.into_decoder()?, 0)
             }
             _ => return Ok(None),
         };
 
-        if size.contains(&0) {
-            return Ok(None);
-        }
-
-        Ok(Some(PreloadEstimate::new(size, source_bytes)))
+        Ok(estimate)
     }
 
     fn still(&self, decoder: impl ImageDecoder) -> Result<Decoded> {
         let (mut pixels, conversion) = self.upright(decoder)?;
-        conversion.apply(&mut pixels);
+        conversion.apply_image(&mut pixels);
 
         Ok(Decoded {
             frames: vec![make_frame(pixels, Duration::ZERO)?],
@@ -176,21 +183,28 @@ impl<'a> RasterFile<'a> {
         })
     }
 
-    /// Decodes upright RGBA pixels and the conversion that maps them to sRGB
+    /// Decodes upright 8-bit pixels, in RGB unless the image has alpha, and the
+    /// conversion that maps them to sRGB
+    ///
+    /// The decoder writes straight into the buffer the frame keeps; only 16-bit,
+    /// float, and rotated images need a second one
     fn upright(
         &self,
         mut decoder: impl ImageDecoder,
-    ) -> Result<(RgbaImage, ColorConversion)> {
+    ) -> Result<(DynamicImage, ColorConversion)> {
         decoder.set_limits(self.budget.limits())?;
-        self.budget.check_pixels(decoder.dimensions().into())?;
+        self.budget
+            .check(decoder.dimensions().into(), decoder.total_bytes())?;
 
-        let conversion =
-            ColorConversion::new(decoder.icc_profile().ok().flatten().as_deref());
+        let icc = decoder.icc_profile().ok().flatten();
         let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
         let mut image = DynamicImage::from_decoder(decoder)?;
         image.apply_orientation(orientation);
 
-        Ok((image.into_rgba8(), conversion))
+        let image = frame_pixels(image);
+        let conversion = ColorConversion::for_image(icc.as_deref(), &image);
+
+        Ok((image, conversion))
     }
 
     fn animation(
@@ -266,6 +280,28 @@ impl<'a> RasterFile<'a> {
     fn png(&self) -> Result<PngDecoder<FileReader>> {
         Ok(PngDecoder::with_limits(self.file()?, self.budget.limits())?)
     }
+}
+
+/// Estimates a still from its decoder, whose output narrows to 8 bits per channel
+fn decoder_estimate(
+    decoder: &impl ImageDecoder,
+    input: u64,
+) -> Option<PreloadEstimate> {
+    let size: [u32; 2] = decoder.dimensions().into();
+
+    if size.contains(&0) {
+        return None;
+    }
+
+    let channels = decoder.color_type().channel_count();
+    let frame = frame_bytes(size, channels);
+
+    Some(PreloadEstimate::new(
+        size,
+        decoder.total_bytes(),
+        frame,
+        input,
+    ))
 }
 
 /// An upper bound on the memory a frame's preview keeps

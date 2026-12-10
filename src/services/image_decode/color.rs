@@ -1,6 +1,6 @@
 //! Conversion from embedded ICC profiles to sRGB
 
-use image::RgbaImage;
+use image::{DynamicImage, RgbaImage};
 
 const UNTAGGED: &str = "sRGB / untagged";
 
@@ -40,6 +40,22 @@ impl ColorConversion {
                 transform: None,
                 label,
             },
+        }
+    }
+
+    /// Converts RGB or RGBA frames; gray images keep their values, since their
+    /// profiles never describe RGB
+    pub fn for_image(icc: Option<&[u8]>, image: &DynamicImage) -> Self {
+        let channels = if image.color().has_alpha() { 4 } else { 3 };
+
+        Self::for_channels(icc, channels)
+    }
+
+    pub fn apply_image(&self, image: &mut DynamicImage) {
+        match image {
+            DynamicImage::ImageRgb8(pixels) => self.apply_raw(pixels),
+            DynamicImage::ImageRgba8(pixels) => self.apply_raw(pixels),
+            _ => {}
         }
     }
 

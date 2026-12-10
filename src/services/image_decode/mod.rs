@@ -11,7 +11,7 @@ use std::{fs::File, io::BufReader, path::Path, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use egui::ColorImage;
-use image::RgbaImage;
+use image::{DynamicImage, RgbaImage};
 
 pub use export::{apply_view, export};
 pub use raster::PreloadEstimate;
@@ -57,6 +57,18 @@ pub fn color_image(pixels: &RgbaImage) -> ColorImage {
         [pixels.width() as usize, pixels.height() as usize],
         pixels.as_raw(),
     )
+}
+
+/// Converts 8-bit gray, RGB, or RGBA for the GPU without expanding RGB to RGBA first
+pub fn color_image_of(image: &DynamicImage) -> ColorImage {
+    let size = [image.width() as usize, image.height() as usize];
+
+    match image {
+        DynamicImage::ImageRgb8(rgb) => ColorImage::from_rgb(size, rgb.as_raw()),
+        DynamicImage::ImageRgba8(rgba) => color_image(rgba),
+        DynamicImage::ImageLuma8(gray) => ColorImage::from_gray(size, gray.as_raw()),
+        other => color_image(&other.to_rgba8()),
+    }
 }
 
 /// Converts pixels for the GPU, shrinking them first when they exceed `bounds`
@@ -120,21 +132,19 @@ impl Budget {
         bytes <= self.0
     }
 
-    /// Fails when the RGBA pixels of an image this size would exceed the budget
-    fn check_pixels(self, size: [u32; 2]) -> Result<()> {
+    /// Fails when decoding an image of `size` into `bytes` would exceed the budget
+    fn check(self, size: [u32; 2], bytes: u64) -> Result<()> {
         ensure!(size[0] > 0 && size[1] > 0, "The image has no pixels");
 
-        if !self.allows(rgba_bytes(size)) {
-            return Err(self.limit_error(size));
+        if !self.allows(bytes) {
+            return Err(self.limit_error(bytes));
         }
 
         Ok(())
     }
 
-    /// Explains that an image this size needs a higher limit
-    fn limit_error(self, size: [u32; 2]) -> anyhow::Error {
-        let bytes = rgba_bytes(size);
-
+    /// Explains that decoding `bytes` of pixels needs a higher limit
+    fn limit_error(self, bytes: u64) -> anyhow::Error {
         anyhow::anyhow!(
             "This image needs at least {} MiB of decoded memory. Increase the image memory limit in Preferences.",
             (bytes / MIB) + 1
@@ -159,7 +169,7 @@ impl Decoded {
             .context("The image contains no frames")?;
         let size = match &self.regions {
             Some(source) => source.size(),
-            None => first.pixels.dimensions().into(),
+            None => [first.pixels.width(), first.pixels.height()],
         };
         let thumbnail = thumbnail_from_preview(&first.preview)?;
 
@@ -178,14 +188,46 @@ impl Decoded {
 }
 
 /// Pairs decoded pixels with a downscaled preview for the GPU
-fn make_frame(pixels: RgbaImage, delay: Duration) -> Result<ImageFrame> {
-    let preview = color_image_within(&pixels, [PREVIEW_EDGE, PREVIEW_EDGE])?;
+fn make_frame(pixels: impl Into<DynamicImage>, delay: Duration) -> Result<ImageFrame> {
+    let pixels = frame_pixels(pixels.into());
+    let full = [pixels.width(), pixels.height()];
+    let fitted = size::shrink_to_fit(full, [PREVIEW_EDGE, PREVIEW_EDGE]);
+
+    let preview = if fitted == full {
+        color_image_of(&pixels)
+    } else {
+        color_image_of(&resize::downscale_image(&pixels, None, fitted)?)
+    };
 
     Ok(ImageFrame {
         pixels: Arc::new(pixels),
         preview,
         delay,
     })
+}
+
+/// Narrows decoded pixels to the 8-bit layouts frames hold, keeping gray and opaque
+/// images without the alpha channel they lack
+fn frame_pixels(image: DynamicImage) -> DynamicImage {
+    match image {
+        DynamicImage::ImageLuma8(_)
+        | DynamicImage::ImageLumaA8(_)
+        | DynamicImage::ImageRgb8(_)
+        | DynamicImage::ImageRgba8(_) => image,
+        DynamicImage::ImageLuma16(_) => DynamicImage::ImageLuma8(image.to_luma8()),
+        DynamicImage::ImageLumaA16(_) => {
+            DynamicImage::ImageLumaA8(image.to_luma_alpha8())
+        }
+        image if image.color().has_alpha() => {
+            DynamicImage::ImageRgba8(image.to_rgba8())
+        }
+        image => DynamicImage::ImageRgb8(image.to_rgb8()),
+    }
+}
+
+/// Bytes a frame of `size` holds once narrowed to 8 bits with `channels` channels
+fn frame_bytes(size: [u32; 2], channels: u8) -> u64 {
+    u64::from(size[0]) * u64::from(size[1]) * u64::from(channels)
 }
 
 /// Builds the filmstrip thumbnail from a preview, which is far smaller than the source

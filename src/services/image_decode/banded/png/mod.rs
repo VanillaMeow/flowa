@@ -49,8 +49,11 @@ pub(super) fn probe(path: &Path) -> Option<Probe> {
         return None;
     }
 
+    // The usual decoder keeps one byte per sample, or two at 16 bits
+    let bytes = info.raw_row_length() as u64 * u64::from(info.height);
+
     Some(Probe {
-        size: [info.width, info.height],
+        bytes,
         opener: (!info.interlaced).then_some(Opener::Png),
     })
 }

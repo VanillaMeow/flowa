@@ -144,7 +144,7 @@ mod image_session {
     fn decoded() -> DecodedImage {
         DecodedImage {
             frames: vec![ImageFrame {
-                pixels: Arc::new(image::RgbaImage::new(1, 1)),
+                pixels: Arc::new(image::RgbaImage::new(1, 1).into()),
                 preview: egui::ColorImage::filled([1, 1], egui::Color32::TRANSPARENT),
                 delay: Duration::from_millis(100),
             }],

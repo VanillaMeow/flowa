@@ -3,13 +3,13 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
-use image::{DynamicImage, RgbaImage};
+use image::DynamicImage;
 
 use crate::viewer::transform::View;
 
 /// Applies the viewer's flips and quarter turns to a copy of the pixels
-pub fn apply_view(pixels: &RgbaImage, view: &View) -> DynamicImage {
-    let mut image = DynamicImage::ImageRgba8(pixels.clone());
+pub fn apply_view(pixels: &DynamicImage, view: &View) -> DynamicImage {
+    let mut image = pixels.clone();
 
     if view.flip_x {
         image = image.fliph();
@@ -27,7 +27,7 @@ pub fn apply_view(pixels: &RgbaImage, view: &View) -> DynamicImage {
     }
 }
 
-pub fn export(pixels: &RgbaImage, path: &Path, view: &View) -> Result<()> {
+pub fn export(pixels: &DynamicImage, path: &Path, view: &View) -> Result<()> {
     let format = image::ImageFormat::from_path(path)
         .context("Choose a .png, .jpg, .webp, .bmp, or .tiff extension")?;
 
@@ -45,7 +45,8 @@ pub fn export(pixels: &RgbaImage, path: &Path, view: &View) -> Result<()> {
 
     let mut image = apply_view(pixels, view);
 
-    if format == image::ImageFormat::Jpeg {
+    // JPEG has no alpha channel; gray and RGB images encode as they are
+    if format == image::ImageFormat::Jpeg && image.color().has_alpha() {
         image = DynamicImage::ImageRgb8(image.into_rgb8());
     }
 

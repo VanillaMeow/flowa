@@ -30,8 +30,8 @@ use egui::ColorImage;
 use image::{ImageFormat, RgbaImage};
 
 use super::{
-    Budget, Decoded, PREVIEW_EDGE, color::ColorConversion, color_image,
-    jpeg_header::JpegHeader, make_frame, rgba_bytes, size,
+    Budget, Decoded, PREVIEW_EDGE, color::ColorConversion, color_image, frame_bytes,
+    jpeg_header::JpegHeader, make_frame, size,
 };
 use crate::{
     services::{resize::Region, thumbnails::THUMBNAIL_SIZE},
@@ -66,7 +66,8 @@ trait BandSource: Send + Sync {
 
 /// What a file's header says about opening it in bands
 struct Probe {
-    size: [u32; 2],
+    /// What the usual decoder would allocate for the pixels
+    bytes: u64,
     /// How to open the image, or `None` when its layout cannot be read in bands
     opener: Option<Opener>,
 }
@@ -92,7 +93,7 @@ impl Probe {
             _ => None,
         }?;
 
-        (!budget.allows(rgba_bytes(probe.size))).then_some(probe)
+        (!budget.allows(probe.bytes)).then_some(probe)
     }
 }
 
@@ -106,7 +107,9 @@ pub(super) fn open(
     let Some(probe) = Probe::oversized(path, format, budget) else {
         return Ok(None);
     };
-    let opener = probe.opener.ok_or_else(|| budget.limit_error(probe.size))?;
+    let opener = probe
+        .opener
+        .ok_or_else(|| budget.limit_error(probe.bytes))?;
 
     let decoded = match opener {
         Opener::Jpeg(header) => {
@@ -133,7 +136,9 @@ pub(super) fn thumbnail(
     let Some(probe) = Probe::oversized(path, format, budget) else {
         return Ok(None);
     };
-    let opener = probe.opener.ok_or_else(|| budget.limit_error(probe.size))?;
+    let opener = probe
+        .opener
+        .ok_or_else(|| budget.limit_error(probe.bytes))?;
 
     let thumbnail = match opener {
         Opener::Jpeg(header) => {

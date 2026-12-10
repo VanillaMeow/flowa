@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use egui::{ColorImage, Pos2, Rect, Vec2, pos2, vec2};
-use image::RgbaImage;
+use image::{DynamicImage, RgbaImage};
 
 use super::{
     image_decode::color_image,
@@ -96,7 +96,7 @@ fn sample_stride(level: i8) -> f32 {
 /// What tiles are cut from: decoded pixels, or an SVG rendered at each tile's level
 #[derive(Clone)]
 pub enum TileSource {
-    Raster(Arc<RgbaImage>),
+    Raster(Arc<DynamicImage>),
     Vector(Arc<VectorImage>),
     Regions(Arc<dyn RegionSource>),
 }
@@ -180,29 +180,22 @@ impl TileWorker {
     }
 }
 
-/// Crops the tile's pixels, downsampling them at coarser levels
+/// Crops the tile's pixels, downsampling them at coarser levels, in RGBA for the GPU
 fn raster_tile(
-    pixels: &RgbaImage,
+    pixels: &DynamicImage,
     bounds: Rect,
     level: i8,
 ) -> Option<(RgbaImage, Rect)> {
     let (region, stride) = pixel_region(bounds, level)?;
 
     let tile = if stride == 1 {
-        let crop = image::imageops::crop_imm(
-            pixels,
-            region.x,
-            region.y,
-            region.width,
-            region.height,
-        );
-        crop.to_image()
+        pixels.crop_imm(region.x, region.y, region.width, region.height)
     } else {
         let size = [region.width, region.height].map(|edge| edge.div_ceil(stride));
-        resize::downscale(pixels, Some(region), size).ok()?
+        resize::downscale_image(pixels, Some(region), size).ok()?
     };
 
-    Some((tile, bounds))
+    Some((tile.into_rgba8(), bounds))
 }
 
 /// Reads the tile's pixels from a source too large to hold whole
@@ -272,6 +265,21 @@ mod tests {
             x,
             y,
         }
+    }
+
+    #[test]
+    fn rgb_frames_become_rgba_tiles_at_every_level() {
+        let rgb =
+            image::RgbImage::from_fn(300, 100, |x, _| image::Rgb([x as u8, 50, 200]));
+        let source = TileSource::Raster(Arc::new(rgb.into()));
+
+        let full = source.build(key(0, 0, 0)).expect("Full-size tile");
+        assert_eq!(full.image.size, [300, 100]);
+        assert_eq!(full.image.pixels[7], egui::Color32::from_rgb(7, 50, 200));
+
+        let halved = source.build(key(1, 0, 0)).expect("Halved tile");
+        assert_eq!(halved.image.size, [150, 50]);
+        assert_eq!(halved.image.pixels[0].a(), 255);
     }
 
     #[test]

@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use image::RgbaImage;
+use image::DynamicImage;
 
 use crate::{
     utils::filename,
@@ -22,12 +22,12 @@ pub enum Task {
         start: Option<PathBuf>,
     },
     Export {
-        pixels: Arc<RgbaImage>,
+        pixels: Arc<DynamicImage>,
         source: PathBuf,
         view: View,
     },
     Copy {
-        pixels: Arc<RgbaImage>,
+        pixels: Arc<DynamicImage>,
         view: View,
     },
     Rename {
@@ -108,7 +108,7 @@ fn pick(folder: bool, start: Option<PathBuf>) -> Outcome {
     picked.map_or(Outcome::Cancelled, Outcome::Picked)
 }
 
-fn export(pixels: &RgbaImage, source: &Path, view: &View) -> Result<Outcome> {
+fn export(pixels: &DynamicImage, source: &Path, view: &View) -> Result<Outcome> {
     let stem = source.file_stem().unwrap_or_default().to_string_lossy();
     let mut dialog = rfd::FileDialog::new()
         .set_title("Export a copy")
@@ -137,7 +137,7 @@ fn export(pixels: &RgbaImage, source: &Path, view: &View) -> Result<Outcome> {
 }
 
 fn copy(
-    pixels: &RgbaImage,
+    pixels: &DynamicImage,
     view: &View,
     clipboard: &mut Option<arboard::Clipboard>,
 ) -> Result<Outcome> {

@@ -9,7 +9,7 @@ use fast_image_resize::{
     FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer,
     images::{Image, ImageRef},
 };
-use image::RgbaImage;
+use image::{DynamicImage, RgbaImage};
 
 /// A rectangle of source pixels
 #[derive(Clone, Copy, Debug)]
@@ -34,6 +34,18 @@ pub fn downscale(
 ) -> Result<RgbaImage> {
     let mut output = RgbaImage::new(size[0], size[1]);
     Resizer::new().resize(pixels, &mut output, &cropped_box_filter(region))?;
+
+    Ok(output)
+}
+
+/// Shrinks any 8-bit image, keeping its channels, optionally from a region of the source
+pub fn downscale_image(
+    image: &DynamicImage,
+    region: Option<Region>,
+    size: [u32; 2],
+) -> Result<DynamicImage> {
+    let mut output = DynamicImage::new(size[0], size[1], image.color());
+    Resizer::new().resize(image, &mut output, &cropped_box_filter(region))?;
 
     Ok(output)
 }

@@ -10,7 +10,7 @@ use anyhow::{Result, ensure};
 use egui::{ColorImage, Pos2};
 use resvg::usvg::{Options, Tree, fontdb};
 
-use super::{Budget, Decoded, PREVIEW_EDGE, THUMBNAIL_SIZE, color_image};
+use super::{Budget, Decoded, PREVIEW_EDGE, THUMBNAIL_SIZE, color_image, rgba_bytes};
 use crate::{
     utils::units::MIB,
     viewer::{image_session::ImageFrame, vector::VectorImage},
@@ -35,12 +35,13 @@ impl<'a> VectorFile<'a> {
     /// serves the preview and zoomed tiles
     pub fn decode(&self) -> Result<Decoded> {
         let vector = self.open()?;
-        self.budget.check_pixels(vector.size())?;
+        self.budget
+            .check(vector.size(), rgba_bytes(vector.size()))?;
 
         let pixels = vector.render(Pos2::ZERO, 1.0, vector.size())?;
         let preview = vector.render_fitted([PREVIEW_EDGE, PREVIEW_EDGE])?;
         let frame = ImageFrame {
-            pixels: Arc::new(pixels),
+            pixels: Arc::new(pixels.into()),
             preview: color_image(&preview),
             delay: Duration::ZERO,
         };

@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::Result;
 use egui::ColorImage;
-use image::RgbaImage;
+use image::{DynamicImage, RgbaImage};
 
 use super::{animation::Animation, vector::VectorImage};
 
@@ -25,7 +25,8 @@ pub trait RegionSource: Send + Sync {
 
 /// One frame of an image; still images have exactly one
 pub struct ImageFrame {
-    pub pixels: Arc<RgbaImage>,
+    /// 8-bit gray, RGB, or RGBA, with an alpha channel only when the image has one
+    pub pixels: Arc<DynamicImage>,
     pub preview: ColorImage,
     pub delay: Duration,
 }
@@ -49,7 +50,7 @@ impl DecodedImage {
         let frames: usize = self
             .frames
             .iter()
-            .map(|frame| frame.pixels.as_raw().len() + frame.preview.pixels.len() * 4)
+            .map(|frame| frame.pixels.as_bytes().len() + frame.preview.pixels.len() * 4)
             .sum();
 
         let regions = self
@@ -143,7 +144,7 @@ impl ImageSession {
     }
 
     /// The full pixels of the shown frame, which region sources never hold
-    pub fn current_pixels(&self) -> Option<Arc<image::RgbaImage>> {
+    pub fn current_pixels(&self) -> Option<Arc<DynamicImage>> {
         let decoded = self.decoded.as_ref()?;
 
         if !decoded.full_resolution() {

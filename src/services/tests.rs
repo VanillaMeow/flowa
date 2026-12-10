@@ -27,12 +27,82 @@ mod image_decode {
     use crate::utils::units::MIB;
 
     use anyhow::Result;
-    use image::RgbaImage;
+    use image::{ColorType, DynamicImage, ImageBuffer, Luma, Rgb, RgbaImage};
 
     use crate::{
         services::image_decode::{decode, export, thumbnail},
         viewer::transform::View,
     };
+
+    #[test]
+    fn frames_add_an_alpha_channel_only_when_the_image_has_one() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let rgb =
+            ImageBuffer::from_fn(6, 4, |x, y| Rgb([x as u8 * 40, y as u8 * 60, 90]));
+        let deep =
+            ImageBuffer::from_fn(6, 4, |x, _| Rgb([x as u16 * 9000, 300, 65535]));
+        let gray = ImageBuffer::from_fn(6, 4, |x, y| Luma([(x + y) as u8 * 30]));
+
+        let cases = [
+            (
+                "opaque.jpg",
+                DynamicImage::ImageRgb8(rgb.clone()),
+                ColorType::Rgb8,
+            ),
+            (
+                "opaque.png",
+                DynamicImage::ImageRgb8(rgb.clone()),
+                ColorType::Rgb8,
+            ),
+            ("deep.png", DynamicImage::ImageRgb16(deep), ColorType::Rgb8),
+            ("gray.png", DynamicImage::ImageLuma8(gray), ColorType::L8),
+            (
+                "alpha.png",
+                DynamicImage::ImageRgba8(RgbaImage::new(6, 4)),
+                ColorType::Rgba8,
+            ),
+        ];
+
+        for (name, image, expected) in cases {
+            let path = dir.path().join(name);
+            image.save(&path)?;
+
+            let decoded = decode(&path, 32 * MIB)?;
+            let pixels = &decoded.frames[0].pixels;
+            assert_eq!(pixels.color(), expected, "{name}");
+            assert_eq!(decoded.frames[0].preview.size, [6, 4]);
+        }
+
+        // Lossless RGB keeps its exact values, and 16 bits keep their high byte
+        let opaque = decode(&dir.path().join("opaque.png"), 32 * MIB)?;
+        assert_eq!(opaque.frames[0].pixels.as_rgb8(), Some(&rgb));
+
+        let deep = decode(&dir.path().join("deep.png"), 32 * MIB)?;
+        let deep = deep.frames[0].pixels.to_rgb8();
+        assert_eq!(deep.get_pixel(5, 0).0, [175, 1, 255]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn rgb_frames_export_without_an_alpha_channel() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let input = dir.path().join("opaque.png");
+        ImageBuffer::from_fn(6, 4, |x, y| Rgb([x as u8 * 40, y as u8 * 60, 90]))
+            .save(&input)?;
+        let loaded = decode(&input, 32 * MIB)?;
+
+        for name in ["copy.png", "copy.jpg", "copy.webp"] {
+            let output = dir.path().join(name);
+            export(&loaded.frames[0].pixels, &output, &View::default())?;
+
+            let written = image::open(&output)?;
+            assert!(!written.color().has_alpha(), "{name}");
+            assert_eq!([written.width(), written.height()], [6, 4]);
+        }
+
+        Ok(())
+    }
 
     #[test]
     fn static_decode_and_export_preserve_alpha_and_apply_rotation() -> Result<()> {
@@ -45,7 +115,7 @@ mod image_decode {
         pixels.save(&input)?;
         let original = std::fs::read(&input)?;
         let loaded = decode(&input, 32 * MIB)?;
-        assert_eq!(loaded.frames[0].pixels.as_ref(), &pixels);
+        assert_eq!(loaded.frames[0].pixels.to_rgba8(), pixels);
 
         // Source rows are ABC / DEF; a clockwise turn produces DA / EB / FC
         for (flip_x, flip_y, expected) in [
@@ -70,7 +140,7 @@ mod image_decode {
         }
 
         assert_eq!(std::fs::read(input)?, original);
-        assert_eq!(loaded.frames[0].pixels.as_ref(), &pixels);
+        assert_eq!(loaded.frames[0].pixels.to_rgba8(), pixels);
 
         Ok(())
     }
@@ -112,7 +182,7 @@ mod image_decode {
             r##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10" fill="#ff0000" opacity="0.5"/></svg>"##,
         )?;
         let decoded = decode(&path, 32 * MIB)?;
-        let px = decoded.frames[0].pixels.get_pixel(5, 5);
+        let px = *decoded.frames[0].pixels.to_rgba8().get_pixel(5, 5);
         assert_eq!(px[0], 255);
         assert!((126..=129).contains(&px[3]));
         Ok(())
@@ -218,7 +288,7 @@ mod banded {
         assert_eq!(decoded.size, whole.size);
 
         let banded = source.read([0, 0], decoded.size, 1)?;
-        assert_eq!(&banded, whole.frames[0].pixels.as_ref());
+        assert_eq!(banded, whole.frames[0].pixels.to_rgba8());
 
         Ok(banded)
     }
@@ -279,7 +349,8 @@ mod banded {
         let banded = banded.read([0, 0], TALL, 1)?;
 
         // Both decoders drop the low byte, rounding differently
-        for (left, right) in banded.pixels().zip(whole.frames[0].pixels.pixels()) {
+        let whole = whole.frames[0].pixels.to_rgba8();
+        for (left, right) in banded.pixels().zip(whole.pixels()) {
             assert!(left.0.iter().zip(right.0).all(|(a, b)| a.abs_diff(b) <= 1));
         }
 
@@ -390,7 +461,8 @@ mod banded {
             let banded = source.read([0, 0], TALL, 1)?;
 
             // Sixteen-bit samples may round differently when narrowed
-            let pairs = banded.pixels().zip(whole.frames[0].pixels.pixels());
+            let whole = whole.frames[0].pixels.to_rgba8();
+            let pairs = banded.pixels().zip(whole.pixels());
             for (left, right) in pairs {
                 let close = left.0.iter().zip(right.0).all(|(a, b)| a.abs_diff(b) <= 1);
                 assert!(close, "{name}: {left:?} differs from {right:?}");
@@ -595,7 +667,7 @@ mod tiles {
 
     #[test]
     fn raster_tiles_stop_at_one_sample_per_pixel() {
-        let raster = TileSource::Raster(Arc::new(image::RgbaImage::new(1, 1)));
+        let raster = TileSource::Raster(Arc::new(image::RgbaImage::new(1, 1).into()));
 
         assert_eq!(raster.max_density(), 1.0);
     }

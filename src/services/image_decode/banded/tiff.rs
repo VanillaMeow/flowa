@@ -51,8 +51,10 @@ pub(super) fn probe(path: &Path) -> Option<Probe> {
     let (width, height) = decoder.dimensions().ok()?;
     let size = [width, height];
 
+    let bytes = decoded_bytes(decoder.colortype().ok()?, size);
+
     Some(Probe {
-        size,
+        bytes,
         opener: layout(&mut decoder, size).map(Opener::Tiff),
     })
 }
@@ -102,6 +104,20 @@ fn layout(decoder: &mut TiffDecoder, size: [u32; 2]) -> Option<TiffLayout> {
         chunks,
         icc: decoder.get_tag_u8_vec(Tag::IccProfile).ok(),
     })
+}
+
+/// What the image crate allocates to decode the whole image in its own sample format
+fn decoded_bytes(color: ColorType, size: [u32; 2]) -> u64 {
+    let (samples, bits) = match color {
+        ColorType::Gray(bits) | ColorType::Palette(bits) => (1, bits),
+        ColorType::GrayA(bits) => (2, bits),
+        ColorType::RGB(bits) | ColorType::YCbCr(bits) => (3, bits),
+        ColorType::RGBA(bits) | ColorType::CMYK(bits) => (4, bits),
+        _ => (4, 32),
+    };
+
+    let bytes_per_pixel = (samples * u64::from(bits)).div_ceil(8);
+    u64::from(size[0]) * u64::from(size[1]) * bytes_per_pixel
 }
 
 fn open_decoder(path: &Path) -> Result<TiffDecoder> {

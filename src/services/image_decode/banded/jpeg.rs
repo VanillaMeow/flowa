@@ -16,8 +16,8 @@ use zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOpt
 use zune_jpeg::JpegDecoder;
 
 use super::{
-    BandSource, Opener, Probe, gcd, pixels::Pixels, restart_index::RestartIndex,
-    rows_from_bands,
+    BandSource, Opener, Probe, frame_bytes, gcd, pixels::Pixels,
+    restart_index::RestartIndex, rows_from_bands,
 };
 use crate::services::image_decode::jpeg_header::{Coding, JpegHeader};
 
@@ -26,10 +26,10 @@ const MAX_BAND_MCU_ROWS: u64 = 64;
 
 pub(super) fn probe(path: &Path) -> Option<Probe> {
     let header = JpegHeader::read(path).ok()?;
-    let size = header.size;
+    let bytes = frame_bytes(header.size, header.components);
     let opener = supports(&header).then_some(Opener::Jpeg(header));
 
-    Some(Probe { size, opener })
+    Some(Probe { bytes, opener })
 }
 
 /// Whether `header` describes a JPEG that can be decoded band by band
